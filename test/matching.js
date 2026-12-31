@@ -136,3 +136,53 @@ test('correctly computes skipped StopTimeUpdates', async () => {
 		`Schedule stop_times' match status with RT data is wrong`,
 	)
 })
+
+test('uses each TripUpdate and VehiclePosition time without changing the Schedule window', async () => {
+	const update = stuSchedRelSkipped1.entity[0].trip_update
+	// N1153 runs on the 8th and 10th. The feed is from the 10th but still
+	// contains measurements from the previous run.
+	const header = {timestamp: BigInt(Date.parse('2026-01-10T10:00Z') / 1000)}
+	const today = {...update.trip, start_date: '20260110'}
+	const entity = [
+		{trip_update: update},
+		{vehicle: {trip: update.trip, timestamp: update.timestamp}},
+		{vehicle: {trip: today, timestamp: update.timestamp}},
+		{trip_update: {...update, trip: today, timestamp: undefined}},
+	]
+	const {
+		activeSchedTripInstances,
+		unmatchedSchedTripInstances,
+		rtTripInstances,
+		scheduleTripDescsByRtTripDesc,
+		stopTimeUpdateMatchStatusByRtTripDesc,
+	} = await createDetermineTripsRtCoverage({
+		gtfsDb,
+		timeBufferBefore: 0,
+		timeBufferAfter: 0,
+		determineSTUCoverage: true,
+	}).determineTripsRtCoverage({header, entity})
+
+	deepStrictEqual(
+		rtTripInstances.map(([desc]) => scheduleTripDescsByRtTripDesc.get(desc)?.start_date),
+		['20260108', '20260108', undefined, '20260110'],
+	)
+	deepStrictEqual(stopTimeUpdateMatchStatusByRtTripDesc.get(rtTripInstances[0][0]), [true, true])
+	const [current] = activeSchedTripInstances.filter(([trip]) => trip.trip_id === today.trip_id)
+	ok(current)
+	deepStrictEqual(current[0].start_date, '20260110')
+	deepStrictEqual(unmatchedSchedTripInstances, activeSchedTripInstances.filter(trip => trip !== current))
+	deepStrictEqual(activeSchedTripInstances.length, 2)
+})
+
+test('matches only within the item’s own time buffer, including both endpoints', async () => {
+	const {trip} = stuSchedRelSkipped1.entity[0].trip_update
+	// The Jan 8 instance runs from 02:55 UTC until Jan 9 at 15:25 UTC.
+	const first = BigInt(Date.parse('2026-01-08T02:55Z') / 1000) - 30n * 60n
+	const last = BigInt(Date.parse('2026-01-09T15:25Z') / 1000) + 30n * 60n
+	const times = [first - 1n, first, last, last + 1n, undefined]
+	const {rtTripInstances, unmatchedRtTripInstances} = await determineTripsRtCoverage({
+		header: stuSchedRelSkipped1.header,
+		entity: times.map(timestamp => ({vehicle: {trip, timestamp}})),
+	})
+	deepStrictEqual([...unmatchedRtTripInstances], [rtTripInstances[0], rtTripInstances[3]])
+})

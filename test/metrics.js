@@ -59,8 +59,10 @@ const serveGtfsRTAndFetchMetrics = async (cfg) => {
 		stopMetricsServer = _stopMetricsServer
 
 		await fetchAndProcessFeed()
-		// We don't even use the metrics HTTP server
-		return await metricsRegistry.getMetricsAsJSON()
+		// The Prometheus registry is shared across test servers.
+		const values = await metricsRegistry.getMetricsAsJSON()
+		metricsRegistry.resetMetrics()
+		return values
 	} finally {
 		await Promise.all([
 			stopGtfsRtServer(),
@@ -241,5 +243,33 @@ test('correctly represents matched/unmatched & skipped StopTimeUpdates in metric
 			},
 			value: 33,
 		},
+	])
+})
+
+test('matches late reports without counting past trips in current Schedule metrics', async () => {
+	const {trip} = stuSchedRelSkipped1.entity[0].trip_update
+	const {timestamp} = stuSchedRelSkipped1.header
+	const metrics = await serveGtfsRTAndFetchMetrics({
+		feedBuf: encodeGtfsRtFeedMsg({
+			header: {gtfs_realtime_version: '2.0', timestamp: Date.parse('2026-01-10T12:00Z') / 1000},
+			entity: [
+				// A cancellation can have no stop_time_update.
+				{id: 'late', trip_update: {trip: {...trip, schedule_relationship: 3}, timestamp}},
+				{id: 'now', vehicle: {trip: {...trip, start_date: '20260110'}}},
+			],
+		}),
+		serveGtfsRtMetricsOpts: {determineSTUCoverage: true},
+	})
+
+	deepStrictEqualMetricValues(metrics.find(m => m.name === 'gtfs_rt_items')?.values, [
+		{labels: {kind: 'tu', route_id_n: 'N1153', sched_rel: '3', matched: '1', sched_running: '0'}, value: 1},
+		{labels: {kind: 'vp', route_id_n: 'N1153', sched_rel: '?', matched: '1', sched_running: '1'}, value: 1},
+	])
+	const labels = {agency_id_n: 'FLI', route_type_n: '3', route_id_n: 'N1153', running: '1'}
+	deepStrictEqualMetricValues(metrics.find(m => m.name === 'gtfs_rt_schedule_trip_instances')?.values, [
+		{labels: {...labels, matched: '1'}, value: 1},
+	])
+	deepStrictEqualMetricValues(metrics.find(m => m.name === 'gtfs_rt_schedule_stoptimes')?.values, [
+		{labels: {...labels, matched: '0'}, value: 27},
 	])
 })
